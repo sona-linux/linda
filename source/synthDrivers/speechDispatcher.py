@@ -10,7 +10,9 @@ speech-dispatcher on the user's PATH.
 
 Each output module is chosen through the output module setting, which updates the voice setting to
 list only that module's voices and exposes the variant setting only when the active module has voice
-variants (such as eSpeak NG's). Voice identifiers retain their ``<module>/<voice>`` form so existing
+variants (such as eSpeak NG's). A module that has its synthesizer in more than one version names each
+version as a variant beginning with "synth version", and those are in a setting of their own instead,
+Synth version. Voice identifiers retain their ``<module>/<voice>`` form so existing
 saved configurations and cross-module ``changeVoice`` calls continue to switch modules seamlessly.
 
 Only this connection's own parameters are ever set, with SET SELF. Punctuation, capital letters and
@@ -95,6 +97,10 @@ SPAWN_ENVIRONMENT_CLEARED_PREFIXES = ("NIX_PYTHON",)
 _unspeakable = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\r\n\ud800-\udfff￾￿]")
 #: A client name part may hold only these.
 _clientNameUnsafe = re.compile(r"[^A-Za-z0-9_-]")
+
+#: What a voice variant begins with when it is a version of the synthesizer, such as Infovox 230's
+#: "synth version 1.12".
+SYNTH_VERSION_PREFIX = "synth version "
 
 
 def daemonAddress() -> tuple[int, str | tuple[str, int]]:
@@ -404,6 +410,14 @@ class SynthDriver(BaseSynthDriver):
 		),
 		BaseSynthDriver.VoiceSetting(),
 		BaseSynthDriver.VariantSetting(),
+		DriverSetting(
+			"synthVersion",
+			# Translators: A setting in Speech Dispatcher voice settings to choose which version of the
+			# synthesizer speaks, for an output module that has more than one.
+			_("S&ynth version"),
+			availableInSettingsRing=True,
+			defaultVal="none",
+		),
 		BaseSynthDriver.RateSetting(),
 		BaseSynthDriver.PitchSetting(),
 		BaseSynthDriver.VolumeSetting(),
@@ -422,9 +436,12 @@ class SynthDriver(BaseSynthDriver):
 	supportedNotifications = frozenset({synthIndexReached, synthDoneSpeaking})
 
 	def _get_supportedSettings(self):
-		if len(self._variantsByModule.get(self._module, ())) > 1:
-			return self._allSupportedSettings
-		return tuple(s for s in self._allSupportedSettings if s.id != "variant")
+		missing = set()
+		if len(self._variantsByModule.get(self._module, ())) <= 1:
+			missing.add("variant")
+		if not self._versionsByModule.get(self._module):
+			missing.add("synthVersion")
+		return tuple(s for s in self._allSupportedSettings if s.id not in missing)
 
 	def getConfigSpec(self):
 		return self._getConfigSpecForSettings(self._allSupportedSettings)
@@ -447,6 +464,8 @@ class SynthDriver(BaseSynthDriver):
 		self._availableModules: OrderedDict[str, StringParameterInfo] = OrderedDict()
 		self._voicesByModule: dict[str, OrderedDict[str, VoiceInfo]] = {}
 		self._variantsByModule: dict[str, OrderedDict[str, VoiceInfo]] = {}
+		#: Only the modules that have versions are in it.
+		self._versionsByModule: dict[str, OrderedDict[str, StringParameterInfo]] = {}
 		self._allVoices: OrderedDict[str, VoiceInfo] = OrderedDict()
 		self._lastVoiceByModule: dict[str, str] = {}
 		self._initialized = False
@@ -470,6 +489,7 @@ class SynthDriver(BaseSynthDriver):
 		self._pitch = 50
 		self._volume = 100
 		self._variant = "none"
+		self._synthVersion = "none"
 		#: Output modules found to report no marks, such as pico and flite. Their speech is split into a
 		#: message for each mark, so that each is reported as the speech before it ends rather than all
 		#: at the end, which say all and the cursor following speech would otherwise wait for.
@@ -529,6 +549,7 @@ class SynthDriver(BaseSynthDriver):
 		modules: OrderedDict[str, StringParameterInfo] = OrderedDict()
 		voicesByModule: dict[str, OrderedDict[str, VoiceInfo]] = {}
 		variantsByModule: dict[str, OrderedDict[str, VoiceInfo]] = {}
+		versionsByModule: dict[str, OrderedDict[str, StringParameterInfo]] = {}
 		allVoices: OrderedDict[str, VoiceInfo] = OrderedDict()
 		#: For each voice, its name for SET SELF SYNTHESIS_VOICE, or None for the module's own choice.
 		self._voiceNames: dict[str, str | None] = {}
@@ -567,6 +588,19 @@ class SynthDriver(BaseSynthDriver):
 				self._voiceNames[voiceId] = None
 			modules[module] = StringParameterInfo(module, module)
 			voicesByModule[module] = moduleVoices
+			versions = sorted(v for v in moduleVariants if v.startswith(SYNTH_VERSION_PREFIX))
+			if versions:
+				moduleVariants.difference_update(versions)
+				versionsByModule[module] = OrderedDict(
+					# Translators: A choice of the Synth version setting: the version that the synthesizer
+					# itself is set to.
+					none=StringParameterInfo("none", _("Default")),
+				)
+				for version in versions:
+					versionsByModule[module][version] = StringParameterInfo(
+						version,
+						version.removeprefix(SYNTH_VERSION_PREFIX),
+					)
 			variantsByModule[module] = OrderedDict(
 				(variant, VoiceInfo(variant, variant))
 				for variant in ["none", *sorted(moduleVariants, key=str.lower)]
@@ -577,6 +611,7 @@ class SynthDriver(BaseSynthDriver):
 		self._availableModules = modules
 		self._voicesByModule = voicesByModule
 		self._variantsByModule = variantsByModule
+		self._versionsByModule = versionsByModule
 		self._allVoices = allVoices
 		self._module = (
 			self._defaultModule
@@ -628,6 +663,9 @@ class SynthDriver(BaseSynthDriver):
 
 	def _getAvailableVariants(self) -> OrderedDict[str, VoiceInfo]:
 		return self._variantsByModule[self._module]
+
+	def _get_availableSynthversions(self) -> OrderedDict[str, StringParameterInfo]:
+		return self._versionsByModule.get(self._module, OrderedDict())
 
 	def _get_module(self) -> str:
 		return self._module
@@ -712,6 +750,13 @@ class SynthDriver(BaseSynthDriver):
 	def _set_variant(self, value: str) -> None:
 		self._variant = value if value in self._variantsByModule[self._module] else "none"
 
+	def _get_synthVersion(self) -> str:
+		"""The version chosen, where the module has it. The choice is kept while another module speaks."""
+		return self._synthVersion if self._synthVersion in self.availableSynthversions else "none"
+
+	def _set_synthVersion(self, value: str) -> None:
+		self._synthVersion = value if value in self.availableSynthversions else "none"
+
 	def _get_rate(self) -> int:
 		return self._rate
 
@@ -738,8 +783,10 @@ class SynthDriver(BaseSynthDriver):
 			parameters["LANGUAGE"] = language.replace("_", "-")
 		name = self._voiceNames[voiceId]
 		if name is not None:
-			if self._variant in self._voiceVariants.get(voiceId, ()):
-				name = f"{name}+{self._variant}"
+			for variant in (self._variant, self._synthVersion):
+				if variant in self._voiceVariants.get(voiceId, ()):
+					name = f"{name}+{variant}"
+					break
 			parameters["SYNTHESIS_VOICE"] = name
 		return parameters
 

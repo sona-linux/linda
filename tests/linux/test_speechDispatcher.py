@@ -20,6 +20,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -702,6 +703,175 @@ def test_voicesAndVariantsAreTheDaemonsAndSettingsAreMapped(tmp_path: Path, daem
 	assert value["reloaded"] == ["espeak-ng", value["english"], "none", 25, 75, 100]
 	assert value["reloadedLegacy"] == ["espeak-ng", value["english"], "Adam"]
 	assert value["reloadedMissingModule"] == ["espeak-ng", value["english"]]
+
+
+#: An output module whose synthesizer has two versions, as Infovox 230's does: every voice is there by
+#: its plain name and once more for each version, named as eSpeak NG names its variants. It makes no
+#: sound, and writes down the voice that each message is to be spoken with.
+VERSIONS_MODULE = """
+import sys
+
+VERSIONS = ("none", "synth version 2.2", "synth version 1.12")
+VOICES = (("American English Male", "en-US"), ("Swedish Female", "sv-SE"))
+voice = ""
+
+
+def say(*lines):
+	print(*lines, sep="\\n", flush=True)
+
+
+def block():
+	lines = []
+	while (line := sys.stdin.readline().rstrip("\\n")) != ".":
+		lines.append(line)
+	return lines
+
+
+for line in sys.stdin:
+	command = line.rstrip("\\n")
+	if command == "INIT":
+		say("299-ready", "299 OK LOADED SUCCESSFULLY")
+	elif command in ("AUDIO", "LOGLEVEL"):
+		say("207 OK RECEIVING")
+		block()
+		say("203 OK")
+	elif command == "SET":
+		say("203 OK RECEIVING SETTINGS")
+		for setting in block():
+			name, _sep, value = setting.partition("=")
+			if name == "synthesis_voice":
+				voice = value
+		say("203 OK SETTINGS RECEIVED")
+	elif command.startswith("LIST VOICES"):
+		for version in VERSIONS:
+			for name, language in VOICES:
+				name += "" if version == "none" else f"+{version}"
+				say(f"200-{name}\\t{language}\\t{version}")
+		say("200 OK VOICE LIST SENT")
+	elif command in ("SPEAK", "CHAR", "KEY", "SOUND_ICON"):
+		say("202 OK RECEIVING MESSAGE")
+		block()
+		with open(SPOKEN, "a") as spoken:
+			print(voice, file=spoken)
+		say("200 OK SPEAKING", "701 BEGIN", "702 END")
+	elif command == "QUIT":
+		say("210 OK QUIT")
+		break
+"""
+
+
+@pytest.fixture
+def versionsDaemon(tmp_path: Path):
+	"""A private daemon that has, besides its own modules, one with synth versions; and the file in which
+	that module writes its voices."""
+	private = PrivateDaemon(tmp_path / "speechd")
+	spoken = tmp_path / "spoken"
+	spoken.touch()
+	module = tmp_path / "sd_versions"
+	module.write_text(f"#!{sys.executable}\nSPOKEN = {str(spoken)!r}\n{VERSIONS_MODULE}")
+	module.chmod(0o755)
+	with open(private.configDir / "speechd.conf", "a") as conf:
+		conf.write(f'AddModule "versions" "{module}" ""\n')
+	private.start()
+	yield private, spoken
+	private.stop()
+
+
+def test_synthVersionsAreASettingOfTheirOwn(tmp_path: Path, versionsDaemon):
+	"""A module's synth versions are not voices or variants but the Synth version setting, in the voice
+	settings and the settings ring, only while that module is chosen; and they are saved."""
+	daemon, spoken = versionsDaemon
+	done = runDriver(
+		tmp_path,
+		daemon,
+		"""
+		import warnings
+		import globalVars
+		import wx
+		from gui.settingsDialogs import StringDriverSettingChanger, VoiceSettingsPanel
+
+		warnings.filterwarnings("ignore", category=wx.wxPyDeprecationWarning)
+		synth = useSpeechDispatcher(module="versions")
+		ring = lambda: [s.setting.displayName for s in globalVars.settingsRing.settings]
+		result = {
+			"voices": [info.displayName for info in synth.availableVoices.values()],
+			"supportsVariant": synth.isSupported("variant"),
+			"ring": ring(),
+			"first": synth.synthVersion,
+		}
+		speakAndWait(["One."])
+
+		app = wx.App(False)
+		frame = wx.Frame(None)
+		panel = VoiceSettingsPanel(frame)
+		shown = lambda: panel.settingsSizer.IsShown(panel.sizerDict["synthVersion"])
+
+
+		def choose(setting, value):
+			choice = getattr(panel, f"{setting}List")
+			index = [item.id for item in getattr(panel, f"_{setting}s")].index(value)
+			choice.SetSelection(index)
+			event = wx.CommandEvent(wx.EVT_CHOICE.typeId, choice.GetId())
+			event.SetInt(index)
+			changed = next(s for s in synth.supportedSettings if s.id == setting)
+			StringDriverSettingChanger(synth, changed, panel)(event)
+
+
+		result["labels"] = [c.GetLabelText() for c in panel.GetChildren() if isinstance(c, wx.StaticText)]
+		result["choices"] = panel.synthVersionList.GetStrings()
+		result["shown"] = shown()
+		choose("synthVersion", "synth version 1.12")
+		speakAndWait(["Two."])
+		speakAndWait([LangChangeCommand("sv"), "Tre."])
+		choose("module", "espeak-ng")
+		result["shownForEspeak"] = shown()
+		result["versionForEspeak"] = synth.synthVersion
+		result["ringForEspeak"] = ring()
+		choose("module", "versions")
+		result["shownAgain"] = shown()
+		result["versionAgain"] = synth.synthVersion
+		result["selectedAgain"] = panel.synthVersionList.GetStringSelection()
+		panel.onSave()
+		panel.onDiscard()
+
+		synthDriverHandler.setSynth(None)
+		synthDriverHandler.setSynth("speechDispatcher")
+		synth = synthDriverHandler.getSynth()
+		result["reloaded"] = [synth.module, synth.synthVersion]
+		speakAndWait(["Three."])
+		synth.synthVersion = "synth version 2.2"
+		speakAndWait(["Four."])
+		synth.synthVersion = "none"
+		speakAndWait(["Five."])
+		# Not before: the panel asks wx to refresh it when the driver it showed is gone.
+		frame.Destroy()
+		app.Destroy()
+		""",
+	)
+	done.assertClean()
+	value = done.value
+	assert value["voices"] == ["American English Male", "Swedish Female"]
+	assert not value["supportsVariant"]
+	assert "Synth version" in value["ring"] and "Variant" not in value["ring"]
+	assert value["first"] == "none"
+	assert "Synth version:" in value["labels"] and "Variant:" not in value["labels"]
+	assert value["choices"] == ["Default", "1.12", "2.2"]
+	assert value["shown"]
+	assert not value["shownForEspeak"]
+	assert value["versionForEspeak"] == "none"
+	assert "Synth version" not in value["ringForEspeak"] and "Variant" in value["ringForEspeak"]
+	assert value["shownAgain"]
+	assert value["versionAgain"] == "synth version 1.12"
+	assert value["selectedAgain"] == "1.12"
+	assert value["reloaded"] == ["versions", "synth version 1.12"]
+	assert spoken.read_text().splitlines() == [
+		"American English Male",
+		"American English Male+synth version 1.12",
+		"Swedish Female+synth version 1.12",
+		"American English Male+synth version 1.12",
+		"American English Male+synth version 2.2",
+		"American English Male",
+	]
 
 
 def test_onlyThisConnectionsParametersAndNvdaDoesTheSymbols(tmp_path: Path, daemon: PrivateDaemon):
