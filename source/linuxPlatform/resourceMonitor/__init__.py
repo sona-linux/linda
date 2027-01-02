@@ -11,8 +11,8 @@
 
 Provides the Resource Monitor command layer (NVDA+Shift+E) and individual resource
 reporting commands (overall summary, CPU with load averages and temperature, RAM and
-swap, mounted filesystems, Wi-Fi status and live notifications, Linux OS and desktop
-session info, monotonic uptime, and multi-vendor GPU/VRAM telemetry).
+swap, mounted filesystems, network traffic, Wi-Fi status and live notifications, Linux OS
+and desktop session info, monotonic uptime, and multi-vendor GPU/VRAM telemetry).
 
 This module intentionally avoids importing wx so non-GUI callers and unit tests never
 pull in GTK. The settings panel controls live in ``linuxPlatform.resourceMonitor.gui``.
@@ -81,6 +81,7 @@ from .system import (
 	readStorageUsage,
 	readUptimeSeconds,
 )
+from .traffic import InterfaceTraffic, TrafficMeasurement, formatTrafficReport, readTraffic
 
 __all__ = [
 	"DEFAULT_SIZE_UNIT",
@@ -93,10 +94,12 @@ __all__ = [
 	"DrmSysfsGpuProvider",
 	"FilesystemUsage",
 	"GpuTelemetry",
+	"InterfaceTraffic",
 	"MemoryInfo",
 	"MountEntry",
 	"NvidiaGpuProvider",
 	"ResourceMonitorLayerController",
+	"TrafficMeasurement",
 	"WifiConnection",
 	"WifiSnapshot",
 	"activeLayerCommands",
@@ -117,6 +120,7 @@ __all__ = [
 	"formatStorageReport",
 	"formatSummaryReport",
 	"formatTemperature",
+	"formatTrafficReport",
 	"formatUptime",
 	"formatWifiStatus",
 	"getCpuReport",
@@ -142,8 +146,10 @@ __all__ = [
 	"readMemoryInfo",
 	"readOsRelease",
 	"readStorageUsage",
+	"readTraffic",
 	"readUptimeSeconds",
 	"reportOrCopy",
+	"reportOrCopyTraffic",
 	"rssiToPercent",
 	"terminate",
 ]
@@ -154,6 +160,7 @@ LAYER_GESTURES: dict[str, str] = {
 	"kb:c": "resourceMonitorCpu",
 	"kb:m": "resourceMonitorMemory",
 	"kb:d": "resourceMonitorStorage",
+	"kb:n": "resourceMonitorTraffic",
 	"kb:w": "resourceMonitorWifi",
 	"kb:o": "resourceMonitorSystem",
 	"kb:u": "resourceMonitorUptime",
@@ -164,10 +171,12 @@ LAYER_GESTURES: dict[str, str] = {
 
 _LAYER_ENTRY_SCRIPT = "resourceMonitorLayer"
 _LAYER_EXIT_SCRIPT = "resourceMonitorExitLayer"
+_TRAFFIC_SCRIPT = "resourceMonitorTraffic"
 
 _cpuSampler = CpuSampler()
 _gpuProviders: list[BaseGpuProvider] | None = None
 _lastReports: dict[str, str] = {}
+_trafficMeasurement = TrafficMeasurement()
 _initialized = False
 
 
@@ -464,6 +473,17 @@ def exitLayer() -> None:
 	controller.exitLayer(playTone=True)
 
 
+def _isCopyBlocked() -> bool:
+	"""Whether the clipboard is out of reach in secure mode. Says so when it is."""
+	if not isSecureMode():
+		return False
+	import ui
+	from gui import blockAction
+
+	ui.message(blockAction.Context.SECURE_MODE.translatedMessage)
+	return True
+
+
 def reportOrCopy(scriptKey: str, producer: Callable[[], str]) -> None:
 	"""Announce a resource report on first press, or copy it to the clipboard on repeat press."""
 	import api
@@ -475,10 +495,7 @@ def reportOrCopy(scriptKey: str, producer: Callable[[], str]) -> None:
 		_lastReports[scriptKey] = info
 		ui.message(info)
 		return
-	if isSecureMode():
-		from gui import blockAction
-
-		ui.message(blockAction.Context.SECURE_MODE.translatedMessage)
+	if _isCopyBlocked():
 		return
 	info = _lastReports.get(scriptKey)
 	if info is None:
@@ -487,6 +504,65 @@ def reportOrCopy(scriptKey: str, producer: Callable[[], str]) -> None:
 	api.copyToClip(info, notify=True)
 	if controller.layerLevel == 1:
 		controller.finishLayer()
+
+
+def reportOrCopyTraffic() -> None:
+	"""Announce the network traffic on first press, or copy it to the clipboard on repeat press.
+
+	Measuring takes a moment, so a repeat press may come while it is still going on.
+	"""
+	import scriptHandler
+
+	if scriptHandler.getLastScriptRepeatCount() == 0:
+		_trafficMeasurement.start(_onTrafficMeasured)
+		return
+	if _isCopyBlocked():
+		return
+	if not _trafficMeasurement.copyWhenDone():
+		report = _lastReports.get("traffic")
+		if report is None:
+			return
+		_presentLater(report, copy=True)
+	if controller.layerLevel == 1:
+		controller.finishLayer()
+
+
+def _cancelTrafficOnOtherKey(gesture) -> bool:
+	"""Another key ends a measurement, so that its report does not talk over what that key says."""
+	if _trafficMeasurement.isRunning and not gesture.isModifier:
+		import scriptHandler
+
+		script = gesture.script
+		if script is None or scriptHandler.getScriptName(script) != _TRAFFIC_SCRIPT:
+			_trafficMeasurement.cancel()
+	return True
+
+
+def _onTrafficMeasured(report: str, copy: bool) -> None:
+	_lastReports["traffic"] = report
+	_presentLater(report, copy=copy)
+
+
+def _presentLater(report: str, *, copy: bool) -> None:
+	"""Announce or copy a report outside of the command that asked for it.
+
+	In the on-demand speech mode only a running command speaks, so that mode is left for the message.
+	"""
+	import api
+	import speech
+	import ui
+
+	onDemand = speech.getState().speechMode == speech.SpeechMode.onDemand
+	if onDemand:
+		speech.setSpeechMode(speech.SpeechMode.talk)
+	try:
+		if copy:
+			api.copyToClip(report, notify=True)
+		else:
+			ui.message(report)
+	finally:
+		if onDemand:
+			speech.setSpeechMode(speech.SpeechMode.onDemand)
 
 
 def _onSessionLockStateChanged(isNowLocked: bool) -> None:
@@ -504,6 +580,8 @@ def initialize() -> None:
 
 	_cpuSampler.prime()
 	inputCore.decide_executeGesture.register(controller.decideExecuteGesture)
+	# After the layer's own one, because a key that leaves the layer may have another command then.
+	inputCore.decide_executeGesture.register(_cancelTrafficOnOtherKey)
 	security.post_sessionLockStateChanged.register(_onSessionLockStateChanged)
 	startMonitor()
 	_initialized = True
@@ -520,7 +598,9 @@ def terminate() -> None:
 	_initialized = False
 	stopMonitor()
 	inputCore.decide_executeGesture.unregister(controller.decideExecuteGesture)
+	inputCore.decide_executeGesture.unregister(_cancelTrafficOnOtherKey)
 	security.post_sessionLockStateChanged.unregister(_onSessionLockStateChanged)
 	controller.finishLayer()
+	_trafficMeasurement.cancel()
 	_lastReports.clear()
 	_gpuProviders = None

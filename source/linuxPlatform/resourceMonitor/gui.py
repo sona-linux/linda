@@ -78,8 +78,8 @@ class ResourceMonitorControls:
 			self._indexOf(_WIFI_NOTIFICATION_VALUES, conf["wifiStatusNotification"], 3)
 		)
 
-		# Translators: Label for the memory and storage size notation combo box.
-		sizeUnitLabel = _("Memory and storage size &notation:")
+		# Translators: Label for the combo box with the units of memory, storage and network traffic.
+		sizeUnitLabel = _("Data unit &notation:")
 		sizeUnitChoices = [
 			# Translators: Traditional binary size notation (example: 1K, 1M, 1G).
 			_("Traditional (K, M, G)"),

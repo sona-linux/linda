@@ -564,6 +564,175 @@ def test_iwdConnectionsAreNamedOnceAndUnmanagedWifiIsFound(tmp_path: Path):
 	}, done.value
 
 
+def _interface(root: Path, name: str, flags: str, carrier: str | None, received: int, sent: int) -> None:
+	(root / name / "statistics").mkdir(parents=True, exist_ok=True)
+	(root / name / "flags").write_text(flags + "\n", encoding="utf-8")
+	if carrier is not None:
+		(root / name / "carrier").write_text(carrier + "\n", encoding="utf-8")
+	(root / name / "statistics" / "rx_bytes").write_text(f"{received}\n", encoding="utf-8")
+	(root / name / "statistics" / "tx_bytes").write_text(f"{sent}\n", encoding="utf-8")
+
+
+def test_trafficOfConnectedInterfacesBusiestFirst(tmp_path: Path):
+	"""Only interfaces with a connection count, and a rate needs two readings of the same counter."""
+	first, second = tmp_path / "first", tmp_path / "second"
+	for root, factor in ((first, 0), (second, 1)):
+		_interface(root, "lo", "0x9", "1", 5000 * factor, 5000 * factor)
+		_interface(root, "eth0", "0x1003", "1", 100, 100 + 512 * factor)
+		_interface(root, "wlan0", "0x1003", "1", 1000 + 3 * 1024**2 * factor, 2000 + 256 * 1024 * factor)
+		_interface(root, "eth1", "0x1003", "0", 7000 * factor, 7000 * factor)
+		_interface(root, "eth2", "0x1002", None, 7000 * factor, 7000 * factor)
+		_interface(root, "idle0", "0x1003", "1", 10, 10)
+		_interface(root, "reset0", "0x1003", "1", 9000 * (1 - factor), 0)
+	_interface(second, "new0", "0x1003", "1", 9000, 9000)
+	done = harness.runChild(
+		tmp_path,
+		"""
+		from linuxPlatform.resourceMonitor import traffic
+
+		first, second = traffic.readTraffic({first!r}), traffic.readTraffic({second!r})
+		try:
+			traffic.readTraffic({missing!r})
+			missing = "no error"
+		except OSError:
+			missing = "OSError"
+		result = {{
+			"names": list(second),
+			"report": traffic.formatTrafficReport(first, second, 2.0, "alternative"),
+			"iec": traffic.formatTrafficReport({{"eth0": first["eth0"]}}, {{"eth0": second["eth0"]}}, 2.0, "iec"),
+			"quiet": traffic.formatTrafficReport(second, second, 2.0),
+			"noTime": traffic.formatTrafficReport(first, second, 0.0),
+			"none": traffic.formatTrafficReport(first, {{}}, 2.0),
+			"missing": missing,
+		}}
+		""".format(first=str(first), second=str(second), missing=str(tmp_path / "missing")),
+		prepare="appDir",
+	)
+	done.assertClean()
+	assert done.value == {
+		"names": ["eth0", "idle0", "new0", "reset0", "wlan0"],
+		"report": "wlan0: receive 1.50 MB per second, send 128.00 KB per second. "
+		"eth0: receive 0 bytes per second, send 256 bytes per second.",
+		"iec": "eth0: receive 0 bytes per second, send 256 bytes per second.",
+		"quiet": "No network traffic.",
+		"noTime": "No network traffic.",
+		"none": "No connected network interfaces.",
+		"missing": "OSError",
+	}
+
+
+def test_trafficMeasurementCopiesOnASecondPressAndEndsWithLinda(tmp_path: Path):
+	"""The report comes from a timer: a second press before it copies instead, a second press after it
+	copies what was said, a new measurement or another key ends one that is running, and secure mode
+	copies nothing."""
+	done = harness.runChild(
+		tmp_path,
+		"""
+		import NVDAHelper  # noqa: F401
+		import api
+		import core
+		import globalCommands
+		import globalVars
+		import scriptHandler
+		import speech
+		import ui
+		from linuxPlatform import resourceMonitor
+		from linuxPlatform.resourceMonitor import traffic
+
+		speech.speech.initialize()
+		timers, events, repeat = [], [], [0]
+		core.callLater = lambda delay, function, *args: timers.append((function, args))
+		ui.message = lambda text: events.append(["said", text, speech.getState().speechMode.name])
+		api.copyToClip = lambda text, notify=False: events.append(["copied", text]) or True
+		scriptHandler.getLastScriptRepeatCount = lambda: repeat[0]
+		number = [0]
+
+		def report(before, after, elapsed):
+			number[0] += 1
+			return f"report {number[0]}"
+
+		traffic.readTraffic = lambda: {}
+		traffic.formatTrafficReport = report
+
+		def press(times=0):
+			repeat[0] = times
+			resourceMonitor.reportOrCopyTraffic()
+
+		def elapse():
+			function, args = timers.pop(0)
+			function(*args)
+
+		steps = {}
+
+		def step(name):
+			steps[name] = events[:]
+			events.clear()
+
+		press()
+		step("before the timer")
+		elapse()
+		step("one press")
+		press(1)
+		step("second press afterwards")
+		press()
+		press(1)
+		elapse()
+		step("second press before")
+		press()
+		press()
+		elapse()
+		step("the older one")
+		elapse()
+		step("the newer one")
+		speech.setSpeechMode(speech.SpeechMode.onDemand)
+		press()
+		elapse()
+		step("on demand")
+		steps["mode afterwards"] = speech.getState().speechMode.name
+		speech.setSpeechMode(speech.SpeechMode.talk)
+		globalVars.appArgs.secure = True
+		press()
+		press(1)
+		elapse()
+		step("secure")
+		globalVars.appArgs.secure = False
+
+		class Key:
+			def __init__(self, name, isModifier=False):
+				self.isModifier = isModifier
+				self.script = name and getattr(globalCommands.commands, f"script_{name}")
+
+		for name, key in {
+			"the same key": Key("resourceMonitorTraffic"),
+			"a modifier": Key(None, isModifier=True),
+			"another command": Key("resourceMonitorCpu"),
+			"a key without a command": Key(None),
+		}.items():
+			press()
+			assert resourceMonitor._cancelTrafficOnOtherKey(key)
+			elapse()
+			step(name)
+		result = steps
+		""",
+	)
+	done.assertClean()
+	assert done.value == {
+		"before the timer": [],
+		"one press": [["said", "report 1", "talk"]],
+		"second press afterwards": [["copied", "report 1"]],
+		"second press before": [["copied", "report 2"]],
+		"the older one": [],
+		"the newer one": [["said", "report 3", "talk"]],
+		"on demand": [["said", "report 4", "talk"]],
+		"mode afterwards": "onDemand",
+		"secure": [["said", "Action unavailable in secure context", "talk"], ["said", "report 5", "talk"]],
+		"the same key": [["said", "report 6", "talk"]],
+		"a modifier": [["said", "report 7", "talk"]],
+		"another command": [],
+		"a key without a command": [],
+	}
+
+
 def test_resourceMonitorLayerCommandsClipboardAndWifiNotifications(
 	desktop: DesktopSession,
 	networkManager: NetworkManagerStandIn,
@@ -599,6 +768,16 @@ def test_resourceMonitorLayerCommandsClipboardAndWifiNotifications(
 
 	uptimeText = _stepSpoken(desktop, "u")
 	assert any(unit in uptimeText for unit in ("second", "minute", "hour", "day")), uptimeText
+
+	# The traffic is said when it has been measured. What there is depends on where this runs.
+	trafficText = _stepSpoken(desktop, "n")
+	assert "network" in trafficText or "per second" in trafficText, trafficText
+	# A second press while it is measured copies it instead.
+	mark = desktop.mark()
+	desktop.press("n", "n", gap=0.1)
+	desktop.expect("Copied to clipboard:…", since=mark)
+	time.sleep(SETTLE)
+	assert len(desktop.spokenSince(mark)) == 1, desktop.spokenSince(mark)
 
 	# Wi-Fi initially disconnected on stand-in NetworkManager.
 	wifiText = _stepSpoken(desktop, "w")
@@ -832,7 +1011,7 @@ def test_layerKeyCaptureTracksActiveState(tmp_path: Path):
 		inactiveIds = resourceMonitor.activeLayerGestureIdentifiers()
 		inactiveBound = len(inputHook._layerBound[1])
 
-		# Entering the layer wakes inputHook and populates all 10 layer GestureKeys.
+		# Entering the layer wakes inputHook and populates all 11 layer GestureKeys.
 		inputHook._changed.clear()
 		resourceMonitor.enterLayer()
 		wokeOnEnter = inputHook._changed.is_set()
@@ -891,12 +1070,13 @@ def test_layerKeyCaptureTracksActiveState(tmp_path: Path):
 	assert v["inactiveIds"] == []
 	assert v["inactiveBound"] == 0
 	assert v["wokeOnEnter"] is True
-	assert v["activeIdCount"] == 10
-	assert len(v["activeBound"]) == 10
-	# Space, Escape, 'c', 'o', 'g', and Shift+G are all present.
+	assert v["activeIdCount"] == 11
+	assert len(v["activeBound"]) == 11
+	# Space, Escape, 'c', 'n', 'o', 'g', and Shift+G are all present.
 	assert [[], 0x20, False] in v["activeBound"]
 	assert [[], 0x1B, False] in v["activeBound"]
 	assert [[], ord("C"), False] in v["activeBound"]
+	assert [[], ord("N"), False] in v["activeBound"]
 	assert [[], ord("O"), False] in v["activeBound"]
 	assert [[], ord("G"), False] in v["activeBound"]
 	assert [["shift"], ord("G"), False] in v["activeBound"]
@@ -904,7 +1084,7 @@ def test_layerKeyCaptureTracksActiveState(tmp_path: Path):
 	assert v["afterExitBound"] == 0
 	assert v["wokeOnUnmapped"] is True
 	assert v["afterUnmappedBound"] == 0
-	assert v["activeReportOnce"] == 10
+	assert v["activeReportOnce"] == 11
 	assert v["wokeOnExpire"] is True
 	assert v["afterExpireBound"] == 0
 

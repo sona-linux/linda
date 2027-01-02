@@ -5340,6 +5340,20 @@ class GlobalCommands(ScriptableObject):
 
 	@script(
 		description=_(
+			# Translators: Input help mode message for the Resource Monitor network traffic command.
+			"Presents the receive and send rates of the connected network interfaces. "
+			"If pressed twice, copies the information to the clipboard.",
+		),
+		category=SCRCAT_RESOURCE_MONITOR,
+		speakOnDemand=True,
+	)
+	def script_resourceMonitorTraffic(self, gesture: "inputCore.InputGesture") -> None:
+		from linuxPlatform import resourceMonitor
+
+		resourceMonitor.reportOrCopyTraffic()
+
+	@script(
+		description=_(
 			# Translators: Input help mode message for the Resource Monitor Wi-Fi status command.
 			"Announces the wireless network name (SSID), signal strength, and security type. "
 			"If pressed twice, copies the information to the clipboard.",
