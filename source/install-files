@@ -391,6 +391,7 @@ linuxPlatform/pointer.py
 linuxPlatform/posixLocale.py
 linuxPlatform/power.py
 linuxPlatform/processes.py
+linuxPlatform/programReport.py
 linuxPlatform/quitSignals.py
 linuxPlatform/resourceMonitor/__init__.py
 linuxPlatform/resourceMonitor/formatting.py

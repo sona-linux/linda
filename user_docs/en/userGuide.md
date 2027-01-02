@@ -5091,6 +5091,12 @@ The file which is displayed when you open the log viewer is saved on your comput
 A new log file is created each time NVDA is started.
 When this happens, the previous NVDA session's log file is moved to `%temp%\nvda-old.log`.
 
+Opening the log viewer with `NVDA+f1` also puts a report in it about the program that the navigator object belongs to.
+It is meant for writing an app module or add-on for that program, by yourself or with the help of an AI.
+The report tells what the system knows of the program and its state, the toolkit its windows are made with and that toolkit's version, such as GTK or Qt, whether the program talks to screen readers, an outline of the objects in its window with their roles and states, all that the X server and the window manager know of the window, and facts about the session.
+Of what cannot be found out it says so; on Wayland that is most of what concerns the window.
+The values of the program's options are left out, but names and titles in the window are there, so read the report before you send it to anyone.
+
 You can also copy a fragment of the current log file to the clipboard without opening the log viewer.
 <!-- KC:beginInclude -->
 

@@ -1,7 +1,8 @@
 """A bare X11 window that registers nothing on the accessibility bus, as mpv's, a game's or an SDL
 program's: python-xlib alone, no toolkit.
 
-Usage: plainX11Window.py TITLE. Prints "ready" once the window is mapped. Commands on standard input,
+Usage: plainX11Window.py TITLE [--without-process-id]. With the option the window does not say which
+process it is of, as Tk's do not. Prints "ready" once the window is mapped. Commands on standard input,
 one a line: "title NEW TITLE" retitles the window, "quit" closes it; it also closes as its input does.
 """
 
@@ -36,7 +37,8 @@ def main() -> None:
 		event_mask=X.StructureNotifyMask | X.KeyPressMask,
 	)
 	window.set_wm_class("plainwindow", "PlainWindow")
-	window.change_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
+	if "--without-process-id" not in sys.argv:
+		window.change_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
 	window.set_wm_hints(flags=1, input=1)
 	setTitle(connection, window, sys.argv[1])
 	window.map()

@@ -1,8 +1,8 @@
 """An X11 window that says nothing of itself through AT-SPI, such as mpv's or a game's.
 
 NVDA on Windows gives the focus to a window whose application exposes nothing, and says its title; this
-is that window here: the window _NET_ACTIVE_WINDOW names, its name its title, its process the one it
-says it belongs to, with nothing inside it.
+is that window here: the window _NET_ACTIVE_WINDOW names, its name its title, its process the one the X
+server has for it, with nothing inside it.
 """
 
 import api
@@ -30,7 +30,9 @@ class X11Window(NVDAObject):
 
 	def __init__(self, windowId: int) -> None:
 		self.windowId = windowId
-		self._processID = x11Windows.processID(windowId)
+		# Windows made with Tk or plain Xlib do not say which process they are of, and without one they
+		# would have no app module.
+		self._processID = x11Windows.clientProcessID(windowId) or x11Windows.processID(windowId)
 		self._wineSetup = arbitrator.unbridgedSetupDialog(self._processID, x11Windows.windowClass(windowId))
 		super().__init__()
 

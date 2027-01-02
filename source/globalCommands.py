@@ -3247,8 +3247,11 @@ class GlobalCommands(ScriptableObject):
 			return
 		obj = api.getNavigatorObject()
 		if hasattr(obj, "devInfo"):
+			from linuxPlatform import programReport
+
 			log.info(
-				"Developer info for navigator object:\n%s" % "\n".join(obj.devInfo),  # noqa: UP031
+				"Developer info for navigator object:\n%s"  # noqa: UP031
+				% "\n".join([*obj.devInfo, *programReport.lines(obj)]),
 				activateLogViewer=True,
 			)
 		else:
