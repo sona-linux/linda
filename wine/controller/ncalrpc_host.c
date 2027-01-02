@@ -756,6 +756,7 @@ int wmain(int argc, wchar_t **argv) {
 		/* Mark as Wine system process so this host exits automatically when all non-system
 		 * Windows processes in the prefix terminate (issue #107). */
 		sys_exit_event = linda_wine_make_process_system();
+		linda_wine_make_launcher_system();
 	}
 
 	_setmode(_fileno(stdout), _O_BINARY);

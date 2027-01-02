@@ -2591,6 +2591,42 @@ def test_serviceModeExposesSentinelWindowOnInteractiveDesktop(
 			nvda.assertClean()
 
 
+def test_systemHelperStartedThroughStartExeLetsWineserverExit(
+	tmp_path: Path,
+	seamlessApps: SeamlessApps,
+) -> None:
+	"""Proton's loader runs 64-bit helpers through `start.exe /exec`, which waits for them as an
+	ordinary process. That wrapper must not keep the prefix alive once the last application exits.
+	Wine's loader runs this command through a second start.exe, so a chain of them is covered too."""
+	prefix = tmp_path / "start-exe-pfx"
+	wineEnv = {**os.environ, **WINE_ENV_DEFAULTS, "WINEPREFIX": str(prefix)}
+	quiet = {
+		"env": wineEnv,
+		"stdin": subprocess.DEVNULL,
+		"stdout": subprocess.DEVNULL,
+		"stderr": subprocess.DEVNULL,
+	}
+	subprocess.run(["wine", "wineboot", "--init"], timeout=90.0, check=True, **quiet)
+	uiProc: subprocess.Popen | None = None
+	launcher: subprocess.Popen | None = None
+	try:
+		uiProc = subprocess.Popen(["wine", str(seamlessApps.win32_64)], **quiet)
+		launcher = subprocess.Popen(
+			["wine", "start.exe", "/exec", str(_wineBinDir() / "linda_ncalrpc_host64.exe"), "--system"],
+			**quiet,
+		)
+		time.sleep(5.0)
+		assert launcher.poll() is None, "start.exe didn't wait for the helper"
+		_stopProc(uiProc)
+		uiProc = None
+		ws = subprocess.run(["wineserver", "-w"], timeout=20.0, check=False, **quiet)
+		assert ws.returncode == 0, f"wineserver -w hung or failed: rc={ws.returncode}"
+	finally:
+		_stopProc(uiProc)
+		_stopProc(launcher)
+		_killWineserver(prefix)
+
+
 def test_sentinelWindowSurvivesExplorerRestartAndSystemHostLaunch(
 	tmp_path: Path,
 	seamlessApps: SeamlessApps,

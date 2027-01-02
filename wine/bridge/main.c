@@ -3743,6 +3743,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 		 * and wineserver -w never wait on Linda once the game exits (issue #107). */
 		g_sys_exit_event = linda_wine_make_process_system();
 	}
+	if (system_mode) {
+		linda_wine_make_launcher_system();
+	}
 	if (with_ncalrpc) {
 		spawn_sibling_ncalrpc_host();
 	}
