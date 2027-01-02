@@ -201,6 +201,41 @@ def location(windowId: int) -> tuple[int, int, int, int] | None:
 	return -origin.x, -origin.y, geometry.width, geometry.height
 
 
+#: The bits of a window's number that tell the windows of one X client apart; the others are the client's.
+_CLIENT_WINDOWS_MASK = 0x1FFFFF
+#: The side, in pixels, under which a popup is no menu: some toolkits keep a window of a pixel or so shown.
+_LEAST_POPUP_SIDE = 16
+
+
+def popups(windowId: int) -> list[tuple[int, int, int, int]]:
+	"""Where the popup windows are that the window's program shows, its menus and tooltips, which no window
+	manager handles and none names as active: left, top, width and height of each."""
+	from Xlib import X
+
+	with _lock:
+		connection = _connection()
+		if connection is None:
+			return []
+		found = []
+		try:
+			children = connection.screen().root.query_tree().children
+		except Exception:  # noqa: BLE001
+			return []
+		for child in children:
+			if child.id == windowId or (child.id ^ windowId) & ~_CLIENT_WINDOWS_MASK:
+				continue
+			try:
+				attributes = child.get_attributes()
+				isShown = attributes.override_redirect and attributes.map_state == X.IsViewable
+				geometry = child.get_geometry() if isShown else None
+			except Exception:  # noqa: BLE001
+				# It closed meanwhile.
+				geometry = None
+			if geometry is not None and min(geometry.width, geometry.height) >= _LEAST_POPUP_SIDE:
+				found.append((geometry.x, geometry.y, geometry.width, geometry.height))
+	return found
+
+
 class ActiveWindowWatcher:
 	"""Follows _NET_ACTIVE_WINDOW, and the title of the window it names, on a thread of its own. That
 	window going from the screen counts as another being active, as marco says nothing more when the last

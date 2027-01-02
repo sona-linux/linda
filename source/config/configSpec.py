@@ -360,6 +360,7 @@ schemaVersion = integer(min=0, default={latestSchemaVersion})
 	autoRefresh = boolean(default=false)
 	autoRefreshInterval = integer(default=1500, min=100)
 	autoSayAllOnResult = boolean(default=false)
+	readSilentWindows = boolean(default=true)
 
 [editableText]
 	caretMoveTimeoutMs = integer(min=0, max=2000, default=100)

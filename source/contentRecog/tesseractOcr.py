@@ -30,13 +30,16 @@ def _toPgm(pixels, width: int, height: int) -> bytes:
 	return b"P5\n%d %d\n255\n" % (width, height) + grey
 
 
-def _parseTsv(tsv: str) -> list[list[dict[str, str | int]]]:
-	"""Tesseract's TSV output as LinesWordsResult's lines of words."""
+def _parseTsv(tsv: str, leastConfidence: float = 0) -> list[list[dict[str, str | int]]]:
+	"""Tesseract's TSV output as LinesWordsResult's lines of words, without those it is less sure of than
+	leastConfidence, in percent."""
 	lines: dict[tuple[str, ...], list[dict[str, str | int]]] = {}
 	for row in tsv.splitlines()[1:]:
 		# level page block paragraph line word left top width height confidence text
 		fields = row.split("\t", 11)
 		if len(fields) != 12 or fields[0] != "5" or not fields[11].strip():
+			continue
+		if leastConfidence and float(fields[10]) < leastConfidence:
 			continue
 		left, top, width, height = (int(field) for field in fields[6:10])
 		lines.setdefault(tuple(fields[1:5]), []).append(
@@ -45,6 +48,8 @@ def _parseTsv(tsv: str) -> list[list[dict[str, str | int]]]:
 	return list(lines.values())
 
 
+#: Tesseract's page segmentation mode that looks for text anywhere, in no order of a page.
+SPARSE_TEXT_MODE = "11"
 #: The most pixels an image for recognition has, which holds a recognition to a few seconds.
 MAX_PIXELS = 6_000_000
 
@@ -62,11 +67,25 @@ class TesseractOcr(ContentRecognizer):
 	def _get_autoSayAllOnResult(cls) -> bool:
 		return config.conf["tesseractOcr"]["autoSayAllOnResult"]
 
-	def __init__(self, language: str | None = None):
+	def __init__(
+		self,
+		language: str | None = None,
+		isSparse: bool = False,
+		leastConfidence: float = 0,
+		enlargement: float | None = None,
+	):
 		""":param language: Tesseract's code of the language, None for the user's.
+		:param isSparse: Whether to look for text anywhere in the image in no order of a page, as a
+			window's labels and buttons are.
+		:param leastConfidence: How sure of a word Tesseract must be, in percent, for it to be given.
+		:param enlargement: How many times as wide and high the image is made, if that is not more than
+			MAX_PIXELS; None for what suits its size.
 		:raises LookupError: If there are no languages.
 		"""
 		self.language = language or tesseract.getConfigLanguage()
+		self.isSparse = isSparse
+		self.leastConfidence = leastConfidence
+		self.enlargement = enlargement
 		self._lock = threading.Lock()
 		#: The process of the recognition in progress.
 		self._process: subprocess.Popen | None = None
@@ -81,7 +100,7 @@ class TesseractOcr(ContentRecognizer):
 		if area <= 0:
 			return 1
 		wanted = 3 if area < 500_000 else 2 if area < 4_000_000 else 1
-		return min(wanted, math.sqrt(MAX_PIXELS / area))
+		return min(self.enlargement or wanted, math.sqrt(MAX_PIXELS / area))
 
 	def recognize(self, pixels, imageInfo: RecogImageInfo, onResult: onRecognizeResultCallbackT):
 		with self._lock:
@@ -130,6 +149,7 @@ class TesseractOcr(ContentRecognizer):
 			self.language,
 			"--dpi",
 			str(int(96 * imageInfo.resizeFactor)),
+			*(("--psm", SPARSE_TEXT_MODE) if self.isSparse else ()),
 			"tsv",
 		]
 		with self._lock:
@@ -159,4 +179,4 @@ class TesseractOcr(ContentRecognizer):
 			raise RuntimeError(
 				f"tesseract exited with status {process.returncode}: {err.decode(errors='replace').strip()}",
 			)
-		return _parseTsv(out.decode("utf-8", errors="replace"))
+		return _parseTsv(out.decode("utf-8", errors="replace"), self.leastConfidence)

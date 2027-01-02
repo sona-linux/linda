@@ -142,12 +142,22 @@ class ScreenBitmap:
 			for row in range(height):
 				start = ((top - y + row) * w + left - x) * 4
 				data[start : start + width * 4] = image[row * width * 4 : (row + 1) * width * 4]
-		if (self.width, self.height) != (w, h):
-			data = _scale(data, w, h, self.width, self.height)
-		return ((PixelQuad * self.width) * self.height).from_buffer_copy(data)
+		return toPixelArray(data, w, h, self.width, self.height)
 
 
-def _scale(data: bytearray, width: int, height: int, newWidth: int, newHeight: int) -> bytearray:
+def toPixelArray(
+	data: bytearray, width: int, height: int, newWidth: int, newHeight: int, isCrisp: bool = False
+) -> ctypes.Array:
+	"""BGRX pixels scaled to another size, as recognizers take them: rows of PixelQuad, top first. Crisp
+	ones keep more of thin strokes, and smooth ones more of round shapes."""
+	if (newWidth, newHeight) != (width, height):
+		data = _scale(data, width, height, newWidth, newHeight, isCrisp)
+	return ((PixelQuad * newWidth) * newHeight).from_buffer_copy(data)
+
+
+def _scale(
+	data: bytearray, width: int, height: int, newWidth: int, newHeight: int, isCrisp: bool = False
+) -> bytearray:
 	"""BGRX pixels scaled smoothly, which keeps small text's shapes."""
 	import wx
 
@@ -155,7 +165,8 @@ def _scale(data: bytearray, width: int, height: int, newWidth: int, newHeight: i
 	for channel in range(3):
 		rgb[channel::3] = data[2 - channel :: 4]
 	image = wx.Image(width, height, bytes(rgb))
-	image.Rescale(newWidth, newHeight, wx.IMAGE_QUALITY_BICUBIC)
+	# wx's bicubic scaling blurs, more than its bilinear one does.
+	image.Rescale(newWidth, newHeight, wx.IMAGE_QUALITY_BILINEAR if isCrisp else wx.IMAGE_QUALITY_BICUBIC)
 	rgb = image.GetData()
 	scaled = bytearray(newWidth * newHeight * 4)
 	for channel in range(3):

@@ -4192,6 +4192,18 @@ This option is disabled by default.
 This checkbox toggles the automatic reading of all recognized content after a recognition is complete.
 This option is disabled by default.
 
+##### Automatically read windows that give no information to screen readers {#OcrSettingsReadSilentWindows}
+
+Some programs draw their windows themselves and tell screen readers nothing about them, such as many games and programs made with Tk.
+On X11, when this checkbox is enabled, NVDA says the title of such a window and then reads the text it recognizes in it, once for each window.
+After you press a key that may move in the window, such as Tab, an arrow key, Enter or Space, NVDA reads the part of the window that changed.
+If something changed but no text is recognized there, NVDA says "unknown".
+After Tab NVDA always says something, also if nothing on the screen changed.
+If a window keeps moving, as a film does, NVDA reads it as it opens, and then no more after each key.
+To move through the text of the window and to click on it, use the [command for recognition](#Win10Ocr).
+This option is enabled by default.
+It needs Tesseract.
+
 #### Set Mirror Dialog {#SetURLDialog}
 
 This dialog allows you to specify the URL of a mirror to use when [updating NVDA](#GeneralSettingsCheckForUpdates) or [using the Add-on Store](#AddonsManager).

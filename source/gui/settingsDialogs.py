@@ -3981,12 +3981,20 @@ class TesseractOcrPanel(SettingsPanel):
 		self.bindHelpEvent("Win10OcrSettingsAutoSayAllOnResult", self.autoSayAllOnResultCheckbox)
 		self.autoSayAllOnResultCheckbox.SetValue(config.conf["tesseractOcr"]["autoSayAllOnResult"])
 
+		# Translators: The label for a setting in OCR settings to recognize, without being asked, the text of
+		# windows whose programs give no information to screen readers.
+		readSilentWindowsText = _("Automatically read &windows that give no information to screen readers")
+		self.readSilentWindowsCheckbox = sHelper.addItem(wx.CheckBox(self, label=readSilentWindowsText))
+		self.bindHelpEvent("OcrSettingsReadSilentWindows", self.readSilentWindowsCheckbox)
+		self.readSilentWindowsCheckbox.SetValue(config.conf["tesseractOcr"]["readSilentWindows"])
+
 	def onSave(self):
 		# Only a language the person changed is saved: the one shown at first may be a default.
 		if self.languageCodes and self.languageCodes[self.languageChoice.Selection] != self._shownLanguage:
 			config.conf["tesseractOcr"]["language"] = self.languageCodes[self.languageChoice.Selection]
 		config.conf["tesseractOcr"]["autoRefresh"] = self.autoRefreshCheckbox.IsChecked()
 		config.conf["tesseractOcr"]["autoSayAllOnResult"] = self.autoSayAllOnResultCheckbox.IsChecked()
+		config.conf["tesseractOcr"]["readSilentWindows"] = self.readSilentWindowsCheckbox.IsChecked()
 
 
 class AdvancedPanelControls(

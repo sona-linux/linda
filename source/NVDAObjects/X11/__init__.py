@@ -2,12 +2,13 @@
 
 NVDA on Windows gives the focus to a window whose application exposes nothing, and says its title; this
 is that window here: the window _NET_ACTIVE_WINDOW names, its name its title, its process the one it
-says it belongs to, with nothing inside it.
+says it belongs to, with nothing inside it. What it shows is read from the screen, by
+linuxPlatform.silentWindows.
 """
 
 import api
 from controlTypes import Role
-from linuxPlatform import x11Windows
+from linuxPlatform import silentWindows, x11Windows
 from linuxPlatform.atspi import handler
 from linuxPlatform.wine import arbitrator
 from locationHelper import RectLTWH
@@ -59,7 +60,20 @@ class X11Window(NVDAObject):
 		return prompt + " " + _("Install is the default button. Press Escape to cancel.")
 
 	def _get_name(self) -> str:
-		return x11Windows.title(self.windowId)
+		title = x11Windows.title(self.windowId)
+		if title.strip():
+			return title
+		# A window without a title would be said as no more than a frame: the program's name says what it is.
+		return self.windowClassName or (self.appModule.appName if self.appModule else "")
+
+	def event_gainFocus(self):
+		super().event_gainFocus()
+		if not self._wineSetup:
+			silentWindows.gainedFocus(self.windowId)
+
+	def event_loseFocus(self):
+		silentWindows.lostFocus()
+		super().event_loseFocus()
 
 	def _get_processID(self) -> int | None:
 		return self._processID

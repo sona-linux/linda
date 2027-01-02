@@ -795,6 +795,13 @@ def singleInstance() -> ModuleType:
 	return _loaded["singleInstance"]
 
 
+def textPicture() -> ModuleType:
+	"""source/linuxPlatform/textPicture.py, loaded alone, as it needs only the standard library."""
+	if "textPicture" not in _loaded:
+		_loaded["textPicture"] = _loadFile("textPicture", SOURCE / "linuxPlatform" / "textPicture.py")
+	return _loaded["textPicture"]
+
+
 #: The first line of each NVDA log record: level, code path, time, thread. The code path can hold
 #: spaces: logHandler writes "unhandled exception", "Exception ignored in: <...>" and "Python warning"
 #: there.
