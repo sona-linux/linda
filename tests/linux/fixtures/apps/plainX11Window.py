@@ -1,8 +1,10 @@
 """A bare X11 window that registers nothing on the accessibility bus, as mpv's, a game's or an SDL
 program's: python-xlib alone, no toolkit.
 
-Usage: plainX11Window.py TITLE. Prints "ready" once the window is mapped. Commands on standard input,
-one a line: "title NEW TITLE" retitles the window, "quit" closes it; it also closes as its input does.
+Usage: plainX11Window.py TITLE [--not-active] [--without-process-id]. With --not-active it asks the window
+manager not to make it active as it opens; with --without-process-id it does not say of which process it
+is, as the windows of Tk do not. Prints "ready" once the window is mapped. Commands on standard input, one a line:
+"title NEW TITLE" retitles the window, "quit" closes it; it also closes as its input does.
 """
 
 import os
@@ -36,9 +38,12 @@ def main() -> None:
 		event_mask=X.StructureNotifyMask | X.KeyPressMask,
 	)
 	window.set_wm_class("plainwindow", "PlainWindow")
-	window.change_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
+	if "--without-process-id" not in sys.argv[2:]:
+		window.change_property(connection.intern_atom("_NET_WM_PID"), Xatom.CARDINAL, 32, [os.getpid()])
 	window.set_wm_hints(flags=1, input=1)
 	setTitle(connection, window, sys.argv[1])
+	if "--not-active" in sys.argv[2:]:
+		window.change_property(connection.intern_atom("_NET_WM_USER_TIME"), Xatom.CARDINAL, 32, [0])
 	window.map()
 	connection.flush()
 	while True:

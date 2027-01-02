@@ -186,10 +186,12 @@ _foregroundActive = False
 _desktopForeground = False
 #: The X11 window given the focus itself, by its id, as the active window offered nothing through AT-SPI.
 _inaccessibleForeground: int | None = None
-#: What the X server has said changed, "active" or "title", that no pump has followed yet; and when it
-#: last said another window is active.
+#: What the X server has said changed, "active", "title" or "windows", that no pump has followed yet; and
+#: when it last said another window is active.
 _x11Changes: set[str] = set()
 _x11ActiveChangedAt = 0.0
+#: The windows the window manager had when it last said that one opened or closed.
+_knownX11Windows: frozenset[int] = frozenset()
 #: When the latest window activation or deactivation arrived, and the first of those still settling.
 _lastWindowEventAt = 0.0
 _settleStartedAt: float | None = None
@@ -676,12 +678,21 @@ def _x11ActiveApplicationWindow() -> tuple[int, int | None] | None:
 	application's own window. Wine windows go through the bridge except for setup prompts that
 	block the bridge itself from starting."""
 	from linuxPlatform import x11Windows
-	from linuxPlatform.wine import arbitrator as wineArbitrator
 
 	windowId = x11Windows.activeWindow()
-	if not windowId or not x11Windows.isApplicationWindow(windowId):
+	return _x11ApplicationWindow(windowId) if windowId else None
+
+
+def _x11ApplicationWindow(windowId: int) -> tuple[int, int | None] | None:
+	"""The window and its process, when it is an application's own window and no Windows program's that the
+	bridge reads. The process is the one the window says it belongs to, or else the one the X server has
+	for it: the windows of Tk and of older programs say none."""
+	from linuxPlatform import x11Windows
+	from linuxPlatform.wine import arbitrator as wineArbitrator
+
+	if not x11Windows.isApplicationWindow(windowId):
 		return None
-	pid = x11Windows.processID(windowId)
+	pid = x11Windows.processID(windowId) or x11Windows.clientProcessID(windowId)
 	if pid == os.getpid():
 		return None
 	classes = x11Windows.windowClass(windowId)
@@ -767,8 +778,50 @@ def _focusInaccessibleWindow(windowId: int) -> None:
 	eventHandler.queueEvent("gainFocus", X11Window(windowId=windowId))
 
 
+#: Seconds after a window opened by which it is active, or its program on the bus, if it is going to be.
+NOT_ACTIVE_WINDOW_SECONDS = 1.5
+
+
+def _followNewWindows() -> None:
+	"""Look at each window that has opened once it has had the time to become active."""
+	global _knownX11Windows
+	import core
+
+	from linuxPlatform import x11Windows
+
+	windows = x11Windows.managedWindows()
+	if not windows:
+		# The window manager is being replaced: its windows are no new ones once the next has them.
+		return
+	for windowId in windows - _knownX11Windows:
+		core.callLater(int(NOT_ACTIVE_WINDOW_SECONDS * 1000), _sayWindowNotActive, windowId)
+	_knownX11Windows = windows
+
+
+def _sayWindowNotActive(windowId: int) -> None:
+	"""Say the title of a window that opened and is not active, when its program has nothing on the bus.
+	The passphrase window of OpenSSH, x11-ssh-askpass, is one: it takes the keyboard for itself without
+	becoming active, and nothing else tells that it is there. A program on the bus tells of its windows
+	itself."""
+	import ui
+	from controlTypes import Role
+
+	from linuxPlatform import sessionLock, x11Windows
+
+	if not _listening or sessionLock.isLocked():
+		return
+	found = _x11ApplicationWindow(windowId)
+	if found is None or windowId == x11Windows.activeWindow():
+		return
+	if found[1] is not None and _mayHaveApplication(found[1]):
+		return
+	title = x11Windows.title(windowId).strip() or " ".join(x11Windows.windowClass(windowId)[-1:])
+	ui.message(f"{title} {Role.WINDOW.displayString}".strip())
+
+
 def _onX11Change(what: str) -> None:
-	"""From the X11 watcher's thread: another window is active, or the active window's title changed."""
+	"""From the X11 watcher's thread: another window is active, the active window's title changed, or a
+	window opened or closed."""
 	global _x11ActiveChangedAt
 	import core
 
@@ -789,6 +842,8 @@ def _followX11Changes(changes: set[str], now: float) -> None:
 	import eventHandler
 	from NVDAObjects.X11 import X11Window
 
+	if "windows" in changes:
+		_followNewWindows()
 	if "title" in changes and _inaccessibleForeground is not None:
 		focus = api.getFocusObject()
 		if isinstance(focus, X11Window) and focus.windowId == _inaccessibleForeground:
@@ -1340,7 +1395,7 @@ def _sayThereIsNoBus() -> None:
 
 
 def initialize() -> None:
-	global _listening, _exiting, _probesShown, _waylandRules
+	global _listening, _exiting, _probesShown, _waylandRules, _knownX11Windows
 	_exiting = False
 	import core
 
@@ -1356,6 +1411,7 @@ def initialize() -> None:
 	core.postNvdaStartup.register(_onPostNvdaStartup)
 	from linuxPlatform import x11Windows
 
+	_knownX11Windows = x11Windows.managedWindows()
 	x11Windows.startWatching(_onX11Change)
 
 

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import desktopSession
 import harness
+import pytest
 from desktopSession import APPS, DesktopSession
 
 SESSION_CONFIG = harness.HERE / "fixtures" / "sessionConfig" / "nvda.ini"
@@ -38,9 +39,9 @@ DESKTOP = "Desktop desktop pane"
 SETTLE = 2.0
 
 
-def startPlainWindow(desktop: DesktopSession, title: str) -> subprocess.Popen:
+def startPlainWindow(desktop: DesktopSession, title: str, *options: str) -> subprocess.Popen:
 	process = subprocess.Popen(
-		[sys.executable, str(APPS / "plainX11Window.py"), title],
+		[sys.executable, str(APPS / "plainX11Window.py"), title, *options],
 		stdin=subprocess.PIPE,
 		stdout=subprocess.PIPE,
 		text=True,
@@ -118,16 +119,48 @@ def test_windowWithNothingOnTheBusIsFocusedAndNamed(tmp_path: Path):
 		nvda.assertClean(logNames=("nvda.log",))
 
 
-def test_windowWithNothingOnTheBusIsTheFocusAsLindaStarts(tmp_path: Path):
+@pytest.mark.parametrize("options", [(), ("--without-process-id",)], ids=["", "withoutProcessID"])
+def test_windowWithNothingOnTheBusIsTheFocusAsLindaStarts(tmp_path: Path, options: tuple[str, ...]):
+	"""Also a window that does not say of which process it is, of which Linda said nothing for as long as it
+	stayed active."""
 	with DesktopSession(tmp_path / "desktop") as desktop:
 		gtk3 = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK3)
 		assert gtk3.stdout.readline() == "ready\n"
-		startPlainWindow(desktop, PLAYER)
+		startPlainWindow(desktop, PLAYER, *options)
 		activate(PLAYER)
 		nvda = desktop.startNVDA(SESSION_CONFIG)
 		desktop.expect(PLAYER, since=0, timeout=STARTUP_BOUND)
 		time.sleep(SETTLE)
 		assert DESKTOP not in desktop.spokenSince(0), desktop.spokenSince(0)
+		desktop.close()
+		assert nvda.process.returncode == 0, nvda.describe()
+		nvda.assertClean(logNames=("nvda.log",))
+
+
+def test_aWindowThatDoesNotBecomeActiveIsNamed(tmp_path: Path):
+	"""As the passphrase window of OpenSSH, which takes the keyboard without becoming active: Linda said
+	nothing at all of it. A window that does become active is said as the focus alone."""
+	with DesktopSession(tmp_path / "desktop") as desktop:
+		gtk3 = desktop.startApp(desktop.fixture("gtkFixture"), title=GTK3)
+		assert gtk3.stdout.readline() == "ready\n"
+		nvda = desktop.startNVDA(SESSION_CONFIG)
+		desktop.expect(GTK3, since=0, timeout=STARTUP_BOUND)
+		time.sleep(SETTLE)
+
+		mark = desktop.mark()
+		startPlainWindow(desktop, PLAYER, "--not-active", "--without-process-id")
+		desktop.expect(f"{PLAYER} window", since=mark)
+		time.sleep(SETTLE)
+		assert desktop.spokenSince(mark).count(f"{PLAYER} window") == 1, desktop.spokenSince(mark)
+		mark = desktop.mark()
+		desktop.press("Insert+t")
+		desktop.expect(GTK3, since=mark)
+
+		mark = desktop.mark()
+		startPlainWindow(desktop, SECOND)
+		desktop.expect(SECOND, since=mark)
+		time.sleep(SETTLE)
+		assert f"{SECOND} window" not in desktop.spokenSince(mark), desktop.spokenSince(mark)
 		desktop.close()
 		assert nvda.process.returncode == 0, nvda.describe()
 		nvda.assertClean(logNames=("nvda.log",))

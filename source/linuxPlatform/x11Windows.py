@@ -83,6 +83,24 @@ def activeWindow() -> int | None:
 			return None
 
 
+def managedWindows() -> frozenset[int]:
+	"""The windows _NET_CLIENT_LIST names: those of applications, the desktop and the panels that the window
+	manager handles, and no menus or tooltips. None of them where it is not known."""
+	from Xlib import Xatom
+
+	with _lock:
+		connection = _connection()
+		if connection is None:
+			return frozenset()
+		try:
+			root = connection.screen().root
+			prop = root.get_full_property(connection.intern_atom("_NET_CLIENT_LIST"), Xatom.WINDOW)
+		except Exception:  # noqa: BLE001
+			log.debugWarning("X11 windows: reading the list of windows failed", exc_info=True)
+			return frozenset()
+	return frozenset(int(windowId) for windowId in prop.value) if prop is not None else frozenset()
+
+
 def _window(connection, windowId: int):
 	return connection.create_resource_object("window", windowId)
 
@@ -202,13 +220,13 @@ def location(windowId: int) -> tuple[int, int, int, int] | None:
 
 
 class ActiveWindowWatcher:
-	"""Follows _NET_ACTIVE_WINDOW, and the title of the window it names, on a thread of its own. That
-	window going from the screen counts as another being active, as marco says nothing more when the last
-	window closes."""
+	"""Follows _NET_ACTIVE_WINDOW, the title of the window it names, and which windows there are, on a
+	thread of its own. The active window going from the screen counts as another being active, as marco
+	says nothing more when the last window closes."""
 
 	def __init__(self, onChange) -> None:
-		""":param onChange: Called on the watcher's thread with "active" as the active window changes, and
-		with "title" as its title does."""
+		""":param onChange: Called on the watcher's thread with "active" as the active window changes,
+		with "title" as its title does, and with "windows" as a window opens or closes."""
 		self._onChange = onChange
 		self._display = None
 		self._thread: threading.Thread | None = None
@@ -223,6 +241,7 @@ class ActiveWindowWatcher:
 		try:
 			connection.screen().root.change_attributes(event_mask=X.PropertyChangeMask)
 			self._activeAtom = connection.intern_atom("_NET_ACTIVE_WINDOW")
+			self._windowsAtom = connection.intern_atom("_NET_CLIENT_LIST")
 			self._titleAtoms = {connection.intern_atom("_NET_WM_NAME"), connection.intern_atom("WM_NAME")}
 			self._display = connection
 			self._watch(_activeWindowOn(connection))
@@ -284,7 +303,7 @@ class ActiveWindowWatcher:
 			while not self._stopping:
 				# Events Xlib already holds first: reading a reply may have queued some, and select would
 				# not see them.
-				activeChanged = titleChanged = False
+				activeChanged = titleChanged = windowsChanged = False
 				while connection.pending_events():
 					event = connection.next_event()
 					watched = self._watched
@@ -296,6 +315,8 @@ class ActiveWindowWatcher:
 						continue
 					if event.atom == self._activeAtom:
 						activeChanged = True
+					elif event.atom == self._windowsAtom:
+						windowsChanged = True
 					elif (
 						event.atom in self._titleAtoms
 						and watched is not None
@@ -308,7 +329,9 @@ class ActiveWindowWatcher:
 					self._onChange("active")
 				elif titleChanged:
 					self._onChange("title")
-				if activeChanged or titleChanged:
+				if windowsChanged:
+					self._onChange("windows")
+				if activeChanged or titleChanged or windowsChanged:
 					continue
 				readable, _w, _x = select.select([connection.fileno(), self._wakeRead], [], [])
 				if connection.fileno() in readable:
