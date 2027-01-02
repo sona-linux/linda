@@ -90,6 +90,31 @@ class SynthDriver(TranscriptSynthDriver):
 		self._settings["inflection"] = value
 """
 
+#: A dialog with a field of several lines and a list, which GTK puts into scroll panes.
+LABELED_CONTROLS = """\
+import globalPluginHandler
+import gui
+import wx
+from scriptHandler import script
+
+
+class Controls(wx.Dialog):
+	def __init__(self):
+		super().__init__(gui.mainFrame, title="Labeled controls")
+		sizer = gui.guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
+		notes = sizer.addLabeledControl("&Notes:", wx.TextCtrl, style=wx.TE_MULTILINE)
+		sizer.addLabeledControl("&Kinds:", wx.ListBox, choices=["one", "two"])
+		sizer.addDialogDismissButtons(wx.CANCEL)
+		self.SetSizerAndFit(sizer.sizer)
+		notes.SetFocus()
+
+
+class GlobalPlugin(globalPluginHandler.GlobalPlugin):
+	@script(gesture="kb:NVDA+shift+f12")
+	def script_show(self, gesture):
+		wx.CallAfter(gui.runScriptModalDialog, Controls())
+"""
+
 
 def downToKeyboard(desktop: DesktopSession) -> None:
 	"""Arrow down the settings dialog's categories from General to Keyboard, each spoken."""
@@ -515,5 +540,22 @@ def test_settingsDialogFromTheMenuChangesTheNvdaKeysAndLayout(desktop: DesktopSe
 	saved = savedConfig(nvda)
 	assert "keyboardLayout = laptop" in saved and "NVDAModifierKeys = 7" in saved, saved
 	assert "firstLetterNavigation = False" in saved, saved
+	desktop.close()
+	assertExitedCleanly(nvda)
+
+
+def test_labelOfAScrolledControlIsNotReadAsTheTextOfItsDialog(desktop: DesktopSession, tmp_path: Path):
+	plugins = tmp_path / "hooks" / "globalPlugins"
+	plugins.mkdir(parents=True)
+	(tmp_path / "hooks" / "synthDrivers").symlink_to(harness.HERE / "synthDrivers")
+	for path in (harness.HERE / "fixtures" / "globalPlugins").iterdir():
+		(plugins / path.name).symlink_to(path)
+	(plugins / "labeledControls.py").write_text(LABELED_CONTROLS, encoding="utf-8")
+	nvda = start(desktop, SESSION_CONFIG, env={"LINDA_TEST_HOOKS_DIR": str(tmp_path / "hooks")})
+	desktop.expect(*AT_START, since=0, timeout=STARTUP_BOUND)
+	# Nothing after the word dialog, so neither label is the dialog's text.
+	step(desktop, "Insert+shift+F12", "Labeled controls dialog", "Notes: edit multi line…")
+	step(desktop, "Tab", "Kinds: list…")
+	step(desktop, "Escape", *AT_START)
 	desktop.close()
 	assertExitedCleanly(nvda)

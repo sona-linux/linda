@@ -296,9 +296,14 @@ def _labelControl(label: wx.StaticText, control: wx.Window) -> None:
 	try:
 		gtk = _gtkCalls()
 		if gtk.isLabel(_widget(label)):
-			inner = gtk.control(_widget(control))
+			outer = _widget(control)
+			inner = gtk.control(outer)
 			gtk.setLabel(_widget(label), inner)
 			gtk.setMnemonicWidget(_widget(label), inner)
+			if gtk.role(outer) == "scroll pane":
+				# The pane around a list or a field of several lines is the object after the label. With the
+				# same name it keeps the label out of a dialog's text, and is not spoken itself.
+				gtk.setLabel(_widget(label), outer)
 	except (OSError, AttributeError):
 		log.debugWarning("Could not label a control through GTK", exc_info=True)
 
